@@ -1,0 +1,200 @@
+name: Build Zelda Switch 2 IPA (Fast Multi-Thread)
+
+on:
+  workflow_dispatch:
+    inputs:
+      game_url:
+        description: 'Dan link tai truc tiep https://buzzheavier.com... hoac link trang Buzzheavier'
+        required: true
+
+jobs:
+  build-ipa:
+    runs-on: xcode-27
+    steps:
+      - name: Don dep o cung may ao Mac
+        run: |
+          ACTIVE_XCODE=$(xcode-select -p | sed 's|/Contents/Developer||')
+          for x in /Applications/Xcode*.app; do
+            if [ "$x" != "$ACTIVE_XCODE" ]; then
+              sudo rm -rf "$x" || true
+            fi
+          done
+          sudo rm -rf /Library/Developer/CoreSimulator/Profiles/Runtimes/* || true
+          sudo rm -rf /Library/Developer/CoreSimulator/Images/* || true
+          sudo rm -rf /Library/Developer/CoreSimulator/Caches/* || true
+          sudo rm -rf /Users/runner/Library/Developer/Xcode/DerivedData/* || true
+          sudo rm -rf /Users/runner/hostedtoolcache/* || true
+          sudo rm -rf /Users/runner/Library/Android/sdk /Users/runner/.android /usr/local/share/dotnet /opt/ghc || true
+          df -h
+
+      - name: Tai ma nguon nxnative moi nhat
+        uses: actions/checkout@v4
+        with:
+          repository: seedds/nxnative
+          ref: main
+
+      - name: Cai dat cong cu ho tro va aria2 tang toc
+        run: |
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen zstd glslang p7zip aria2
+          pip3 install --break-system-packages requests playwright lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'"
+          python3 -m playwright install chromium
+          xcodebuild -downloadComponent MetalToolchain || true
+          brew cleanup -s || true
+          rm -rf ~/Library/Caches/* ~/.cache/* 2>/dev/null || true
+
+      - name: Tai game 16 luong toc do cao
+        env:
+          INPUT_URL: ${{ github.event.inputs.game_url }}
+        run: |
+          mkdir -p ~/GameInput/extracted
+          cd ~/GameInput
+          echo "Link nhan duoc: $INPUT_URL"
+
+          if [[ "$INPUT_URL" == *"buzzheavier.com"* ]] && [[ "$INPUT_URL" != *"/d/"* ]]; then
+            python3 - << 'EOF'
+          import os
+          from playwright.sync_api import sync_playwright
+
+          url = os.environ["INPUT_URL"]
+          dl_url = None
+
+          with sync_playwright() as p:
+              browser = p.chromium.launch(headless=True)
+              context = browser.new_context()
+              page = context.new_page()
+
+              def on_download(download):
+                  global dl_url
+                  dl_url = download.url
+                  print("Da bat duoc link tai truc tiep:", dl_url)
+                  download.cancel()
+
+              page.on("download", on_download)
+              page.goto(url, wait_until="domcontentloaded", timeout=60000)
+              page.wait_for_timeout(2000)
+
+              btn = page.locator("text=Download File").first
+              if btn.count() > 0:
+                  btn.click()
+                  for _ in range(15):
+                      if dl_url:
+                          break
+                      page.wait_for_timeout(1000)
+
+              browser.close()
+
+          if not dl_url:
+              dl_url = url.rstrip("/") + "/download"
+
+          with open("dl_url.txt", "w") as f:
+              f.write(dl_url)
+          EOF
+            FINAL_URL=$(cat dl_url.txt)
+          else
+            FINAL_URL="$INPUT_URL"
+          fi
+
+          echo "Dang tai 16 luong tu: $FINAL_URL"
+          aria2c -x 16 -s 16 -k 1M --file-allocation=none --max-tries=5 --retry-wait=3 \
+            --header="Referer: https://buzzheavier.com" \
+            --header="HX-Request: true" \
+            --user-agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15" \
+            -d ~/GameInput -o downloaded_game "$FINAL_URL" || \
+          curl -fL --retry 3 --retry-delay 5 \
+            -H "Referer: https://buzzheavier.com" \
+            -H "HX-Request: true" \
+            -A "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15" \
+            "$FINAL_URL" -o downloaded_game
+
+          ls -lh downloaded_game
+          FILE_SIZE=$(stat -f%z downloaded_game)
+          if [ "$FILE_SIZE" -lt 1073741824 ]; then
+            echo "Loi: File tai ve qua nho ($FILE_SIZE bytes) - Link hong hoac het han!"
+            exit 1
+          fi
+
+          if 7z t downloaded_game >/dev/null 2>&1; then
+            7z x downloaded_game -o./extracted -y
+            rm -f downloaded_game
+          else
+            mv downloaded_game ./extracted/game.nup
+          fi
+
+          df -h
+          find ./extracted -maxdepth 4
+          printf "DM_OPMODE=0\nDM_FPS_TARGET=60\nDM_FRAMEGEN=0\nDM_UPSCALER=metalfx\n" > ~/build_env.txt
+
+      - name: Build file IPA Switch 2
+        run: |
+          TARGET=$(find ~/GameInput/extracted -maxdepth 4 \( -name "*.nup" -o -type d -name "exefs" \) | head -n 1)
+          if [ -z "$TARGET" ]; then
+            echo "Loi: Khong tim thay file .nup hoac thu muc exefs!"
+            find ~/GameInput/extracted -maxdepth 4
+            exit 1
+          fi
+
+          if [ "$(basename "$TARGET")" = "exefs" ]; then
+            INPUT_PATH=$(dirname "$TARGET")
+          else
+            INPUT_PATH="$TARGET"
+          fi
+          echo "Duong dan dong goi chuan: $INPUT_PATH"
+
+          # Giám sát chính xác: Chỉ ghi nhận tệp romfs khi pack_ipa.py đang mở đọc, và chỉ xóa sau khi đã đọc xong
+          python3 - "$INPUT_PATH/romfs" << 'EOF' &
+          import os, sys, time, subprocess
+
+          romfs_dir = sys.argv[1]
+          opened_files = set()
+
+          while True:
+              if os.path.isdir(romfs_dir):
+                  try:
+                      out = subprocess.check_output(["lsof", "+D", romfs_dir], stderr=subprocess.DEVNULL, text=True)
+                      currently_open = set()
+                      for line in out.splitlines()[1:]:
+                          parts = line.split()
+                          if len(parts) >= 9 and "pack_ipa" in parts[0].lower() or "python" in parts[0].lower():
+                              fpath = " ".join(parts[8:])
+                              if os.path.isfile(fpath) and os.path.getsize(fpath) > 20 * 1024 * 1024:
+                                  currently_open.add(fpath)
+                                  opened_files.add(fpath)
+                      for fpath in list(opened_files):
+                          if fpath not in currently_open and os.path.exists(fpath):
+                              try:
+                                  os.remove(fpath)
+                              except OSError:
+                                  pass
+                              opened_files.discard(fpath)
+                  except Exception:
+                      pass
+              time.sleep(2)
+          EOF
+          WATCHER_PID=$!
+
+          python3 scripts/build_ipa_from_nsp.py "$INPUT_PATH" --allow-other-metal --allow-damaged --env-file ~/build_env.txt
+          kill $WATCHER_PID 2>/dev/null || true
+
+      - name: Upload IPA len Gofile
+        run: |
+          IPA_FILE=$(find /Users/runner -maxdepth 6 -name "*.ipa" 2>/dev/null | head -n 1)
+          if [ -z "$IPA_FILE" ]; then echo "Loi: Khong tim thay file IPA"; exit 1; fi
+          ls -lh "$IPA_FILE"
+
+          PROTO="https"
+          GF_SUB="api"
+          GF_DOM="gofile.io"
+          SERVER=$(curl -s "${PROTO}://${GF_SUB}.${GF_DOM}/servers" | python3 -c "import sys, json; d=json.load(sys.stdin)['data']; print(d['servers'][0]['name'] if 'servers' in d else d.get('server', 'upload'))" 2>/dev/null || echo "upload")
+          if [ "$SERVER" = "upload" ] || [ -z "$SERVER" ]; then
+            UPLOAD_URL="${PROTO}://upload.${GF_DOM}/uploadfile"
+          else
+            UPLOAD_URL="${PROTO}://${SERVER}.${GF_DOM}/contents/uploadfile"
+          fi
+          echo "Dang upload len: $UPLOAD_URL"
+          RES=$(curl --retry 3 --retry-delay 5 -F "file=@$IPA_FILE" "$UPLOAD_URL")
+          echo "$RES"
+          LINK=$(echo "$RES" | python3 -c "import sys, json; print(json.load(sys.stdin)['data']['downloadPage'])" 2>/dev/null || true)
+          echo "=========================================="
+          echo "LINK TAI ZELDA SWITCH 2 IPA LA:"
+          echo "$LINK"
+          echo "=========================================="

@@ -21,7 +21,11 @@ jobs:
           done
           sudo rm -rf /Library/Developer/CoreSimulator/Profiles/Runtimes/* || true
           sudo rm -rf /Library/Developer/CoreSimulator/Images/* || true
-          sudo rm -rf /Users/runner/Library/Android/sdk /usr/local/share/dotnet /opt/ghc || true
+          sudo rm -rf /Library/Developer/CoreSimulator/Caches/* || true
+          sudo rm -rf /Users/runner/Library/Developer/Xcode/DerivedData/* || true
+          sudo rm -rf /Users/runner/hostedtoolcache/* || true
+          sudo rm -rf /Users/runner/Library/Android/sdk /Users/runner/.android /usr/local/share/dotnet /opt/ghc || true
+          sudo rm -rf /Users/runner/.rustup /Users/runner/.cargo /usr/local/go /usr/local/Caskroom /opt/homebrew/Caches/* 2>/dev/null || true
           df -h
 
       - name: Tai ma nguon nxnative moi nhat
@@ -36,6 +40,8 @@ jobs:
           pip3 install --break-system-packages requests playwright lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'"
           python3 -m playwright install chromium
           xcodebuild -downloadComponent MetalToolchain || true
+          brew cleanup -s || true
+          rm -rf ~/Library/Caches/* ~/.cache/* 2>/dev/null || true
 
       - name: Tai game 16 luong toc do cao
         env:
@@ -46,7 +52,7 @@ jobs:
           echo "Link nhan duoc: $INPUT_URL"
 
           if [[ "$INPUT_URL" == *"buzzheavier.com"* ]] && [[ "$INPUT_URL" != *"/d/"* ]]; then
-            python3 - << 'EOF'
+            cat << 'EOF' > get_bh.py
           import os
           from playwright.sync_api import sync_playwright
 
@@ -84,6 +90,7 @@ jobs:
           with open("dl_url.txt", "w") as f:
               f.write(dl_url)
           EOF
+            python3 get_bh.py
             FINAL_URL=$(cat dl_url.txt)
           else
             FINAL_URL="$INPUT_URL"
@@ -135,24 +142,18 @@ jobs:
           fi
           echo "Duong dan dong goi chuan: $INPUT_PATH"
 
-          cat << 'EOF' > ~/watcher.py
-          import os, sys, time, subprocess
-          romfs_dir = sys.argv[1]
-          opened = set()
-          while True:
-              if os.path.isdir(romfs_dir):
-                  try:
-                      out = subprocess.check_output(["lsof", "-F", "n", "+D", romfs_dir], stderr=subprocess.DEVNULL, text=True)
-                      cur = {l[1:] for l in out.splitlines() if l.startswith("n") and os.path.isfile(l[1:]) and os.path.getsize(l[1:]) > 20971520}
-                      opened |= cur
-                      for f in list(opened - cur):
-                          try: os.remove(f)
-                          except OSError: pass
-                          opened.discard(f)
-                  except Exception: pass
-              time.sleep(2)
-          EOF
-          python3 ~/watcher.py "$INPUT_PATH/romfs" &
+          # Chỉ xóa cache trung gian của Xcode (DerivedData) khi bước [7/7] pack_ipa.py bắt đầu nén, tuyệt đối giữ nguyên romfs và shader
+          (
+            while true; do
+              if pgrep -f "pack_ipa.py" >/dev/null 2>&1; then
+                rm -rf ~/Library/Developer/Xcode/DerivedData/* 2>/dev/null || true
+                echo "Da don cache Xcode DerivedData an toan!"
+                df -h
+                break
+              fi
+              sleep 3
+            done
+          ) &
           WATCHER_PID=$!
 
           python3 scripts/build_ipa_from_nsp.py "$INPUT_PATH" --allow-other-metal --allow-damaged --env-file ~/build_env.txt

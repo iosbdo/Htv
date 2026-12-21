@@ -1,13 +1,22 @@
-name: Build Monster Hunter Rise iOS IPA
+name: Build EA Sports FC 27 SW1 IPA (Fast Multi-Thread)
 
 on:
   workflow_dispatch:
+    inputs:
+      base_url:
+        description: 'Dan link Buzzheavier ban BASE (.nsp / .xci / .zip / .rar)'
+        required: true
+        type: string
+      update_url:
+        description: 'Dan link Buzzheavier ban UPDATE (.nsp / .zip / .rar)'
+        required: true
+        type: string
 
 jobs:
   build-ipa:
     runs-on: xcode-27
     steps:
-      - name: Free Up Disk Space
+      - name: Don dep o cung may ao Mac
         run: |
           ACTIVE_XCODE=$(xcode-select -p | sed 's|/Contents/Developer||')
           for x in /Applications/Xcode*.app; do
@@ -20,84 +29,167 @@ jobs:
           sudo rm -rf /Library/Developer/CoreSimulator/Caches/* || true
           sudo rm -rf /Users/runner/Library/Developer/Xcode/DerivedData/* || true
           sudo rm -rf /Users/runner/hostedtoolcache/* || true
-          sudo rm -rf /Users/runner/.android /usr/local/share/dotnet /opt/ghc || true
+          sudo rm -rf /Users/runner/Library/Android/sdk /Users/runner/.android /usr/local/share/dotnet /opt/ghc || true
+          sudo rm -rf /Users/runner/.rustup /Users/runner/.cargo /usr/local/go /usr/local/Caskroom /opt/homebrew/Caches/* 2>/dev/null || true
           df -h
 
-      - name: Checkout Repo
+      - name: Tai ma nguon nxnative moi nhat
         uses: actions/checkout@v4
+        with:
+          repository: seedds/nxnative
+          ref: main
 
-      - name: Clone Tools
+      - name: Cai dat cong cu ho tro va aria2 tang toc
         run: |
-          PROTO="https"
-          GH_DOM="github.com"
-          git clone --depth 1 "${PROTO}://${GH_DOM}/seedds/nxnative.git" nxnative
-
-      - name: Install Dependencies
-        run: |
-          HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen zstd glslang
-          pip3 install --break-system-packages requests lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'"
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen zstd glslang p7zip aria2
+          pip3 install --break-system-packages requests playwright lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'"
+          python3 -m playwright install chromium
           xcodebuild -downloadComponent MetalToolchain || true
+          brew cleanup -s || true
+          rm -rf ~/Library/Caches/* ~/.cache/* 2>/dev/null || true
 
-      - name: Prepare Keys and Download Monster Hunter Rise
+      - name: Nap prod.keys tu GitHub Secrets
+        env:
+          PROD_KEYS_B64: ${{ secrets.PROD_KEYS_B64 }}
         run: |
-          mkdir -p game_folder ~/.switch keys_folder
-          cp prod.keys ~/.switch/prod.keys
-          cp title.keys ~/.switch/title.keys
-          cp prod.keys keys_folder/prod.keys
-          cp title.keys keys_folder/title.keys
+          if [ -z "$PROD_KEYS_B64" ]; then
+            echo "Loi: Chua cau hinh bien PROD_KEYS_B64 trong GitHub Secrets!"
+            exit 1
+          fi
+          mkdir -p ~/keys_folder ~/.switch
+          echo "$PROD_KEYS_B64" | base64 -d > ~/keys_folder/prod.keys
+          cp ~/keys_folder/prod.keys ~/.switch/prod.keys
+          ls -lh ~/keys_folder/prod.keys
 
-          PROTO="https"
-          SUB="direct-stor"
-          DOM="berkasdrive.com"
-          H="${PROTO}://${SUB}.${DOM}"
-          P1="/_UPLOAD_KAZU/2026/01/14/l1nsacmr-MONSTER_HUNTER_RISE_SUNBREAK_0100b04011742000_v0_.nsp?filename=MONSTER%20HUNTER%20RISE%20SUNBREAK%20%5B0100b04011742000%5D%20%5Bv0%5D%20ROMSNS.COM.nsp"
-          P2="/_UPLOAD_KAZU/2026/01/14/tqq4nq9o-MONSTER_HUNTER_RISE_SUNBREAK_v16.0.1_0100B04011742800_USA_v2162688_.nsp?filename=MONSTER%20HUNTER%20RISE%20SUNBREAK%20v16.0.1%20%5B0100B04011742800%5D%5BUSA%5D%5Bv2162688%5D%20ROMSNS.COM.nsp"
-
-          curl -fL -A "Mozilla/5.0" -e "https://romsns.net" "${H}${P1}" -o game_folder/base.nsp
-          curl -fL -A "Mozilla/5.0" -e "https://romsns.net" "${H}${P2}" -o game_folder/update.nsp
-          ls -lh game_folder
-
-          printf "DM_ROMFS_OVERLAY=romfs\nDM_FPS_TARGET=60\nDM_FRAMEGEN=1\nDM_UPSCALER=metalfx\n" > build_env.txt
-
-      - name: Build IPA
+      - name: Tai Base va Update 16 luong toc do cao
+        env:
+          BASE_URL: ${{ github.event.inputs.base_url }}
+          UPDATE_URL: ${{ github.event.inputs.update_url }}
         run: |
-          cd nxnative
+          mkdir -p ~/GameInput/game_folder
+          cd ~/GameInput
+
+          cat << 'EOF' > download_bh.py
+          import os, sys, subprocess
+          from playwright.sync_api import sync_playwright
+
+          def resolve_bh(url):
+              if "buzzheavier.com" in url and "/d/" not in url:
+                  dl_url = None
+                  with sync_playwright() as p:
+                      browser = p.chromium.launch(headless=True)
+                      context = browser.new_context()
+                      page = context.new_page()
+                      def on_download(download):
+                          nonlocal dl_url
+                          dl_url = download.url
+                          download.cancel()
+                      page.on("download", on_download)
+                      page.goto(url, wait_until="domcontentloaded", timeout=60000)
+                      page.wait_for_timeout(2000)
+                      btn = page.locator("text=Download File").first
+                      if btn.count() > 0:
+                          btn.click()
+                          for _ in range(15):
+                              if dl_url: break
+                              page.wait_for_timeout(1000)
+                      browser.close()
+                  return dl_url or (url.rstrip("/") + "/download")
+              return url
+
+          def download_and_extract(raw_url, prefix):
+              final_url = resolve_bh(raw_url)
+              out_file = f"{prefix}_raw"
+              print(f"Dang tai {prefix} 16 luong tu: {final_url}")
+              cmd_aria = [
+                  "aria2c", "-x", "16", "-s", "16", "-k", "1M", "--file-allocation=none",
+                  "--max-tries=5", "--retry-wait=3",
+                  "--header=Referer: https://buzzheavier.com",
+                  "--header=HX-Request: true",
+                  "--user-agent=Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
+                  "-d", ".", "-o", out_file, final_url
+              ]
+              if subprocess.call(cmd_aria) != 0:
+                  cmd_curl = [
+                      "curl", "-fL", "--retry", "3", "--retry-delay", "5",
+                      "-H", "Referer: https://buzzheavier.com",
+                      "-H", "HX-Request: true",
+                      "-A", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
+                      final_url, "-o", out_file
+                  ]
+                  if subprocess.call(cmd_curl) != 0:
+                      print(f"Loi tai file {prefix}!")
+                      sys.exit(1)
+
+              if os.path.getsize(out_file) < 1073741824:
+                  print(f"Loi: File {prefix} qua nho (<1GB) - Link hong hoac het han!")
+                  sys.exit(1)
+
+              with open(out_file, "rb") as f:
+                  header = f.read(0x200)
+
+              # Chỉ giải nén khi đúng là định dạng nén ZIP / RAR / 7z
+              is_archive = (
+                  header.startswith(b"PK\x03\x04") or
+                  header.startswith(b"Rar!\x1a\x07") or
+                  header.startswith(b"7z\xbc\xaf\x27\x1c")
+              )
+
+              if is_archive:
+                  subprocess.check_call(["7z", "x", out_file, "-o./game_folder", "-y"])
+                  os.remove(out_file)
+              else:
+                  ext = ".xci" if b"HEAD" in header else ".nsp"
+                  os.rename(out_file, f"./game_folder/{prefix}{ext}")
+
+          download_and_extract(os.environ["BASE_URL"], "base")
+          download_and_extract(os.environ["UPDATE_URL"], "update")
+          EOF
+
+          python3 download_bh.py
+          df -h
+          ls -lh ~/GameInput/game_folder
+          printf "DM_OPMODE=0\nDM_FPS_TARGET=60\nDM_FRAMEGEN=0\nDM_UPSCALER=metalfx\n" > ~/build_env.txt
+
+      - name: Build file IPA Switch 1 (Base + Update)
+        run: |
           (
             while true; do
               if pgrep -f "pack_ipa.py" >/dev/null 2>&1; then
-                rm -f ../game_folder/base.nsp ../game_folder/update.nsp
-                rm -rf ../game_folder/*_build/extracted ../game_folder/*_build/nca 2>/dev/null || true
+                rm -f ~/GameInput/game_folder/*.nsp ~/GameInput/game_folder/*.xci 2>/dev/null || true
+                rm -rf ~/Library/Developer/Xcode/DerivedData/* 2>/dev/null || true
+                echo "Da xoa file ROM goc (Base + Update) va don cache Xcode an toan!"
+                df -h
                 break
               fi
               sleep 5
             done
           ) &
           WATCHER_PID=$!
-          python3 scripts/build_ipa_from_nsp.py ../game_folder -k ../keys_folder/prod.keys --allow-other-metal --env-file ../build_env.txt
 
+          python3 scripts/build_ipa_from_nsp.py ~/GameInput/game_folder -k ~/keys_folder/prod.keys --allow-other-metal --allow-damaged --env-file ~/build_env.txt
           kill $WATCHER_PID 2>/dev/null || true
-          rm -rf ../game_folder/*_build
 
-      - name: Upload IPA to Gofile
+      - name: Upload IPA len Gofile
         run: |
-          IPA_FILE=$(find game_folder -name "*.ipa" | head -n 1)
-          if [ -z "$IPA_FILE" ]; then echo "Loi: Khong tim thay file IPA thanh pham"; exit 1; fi
-          echo "File IPA thanh pham: $IPA_FILE"
+          IPA_FILE=$(find /Users/runner -maxdepth 6 -name "*.ipa" 2>/dev/null | head -n 1)
+          if [ -z "$IPA_FILE" ]; then echo "Loi: Khong tim thay file IPA"; exit 1; fi
           ls -lh "$IPA_FILE"
 
           PROTO="https"
           GF_SUB="api"
           GF_DOM="gofile.io"
-          SERVER=$(curl -s "${PROTO}://${GF_SUB}.${GF_DOM}/servers" | python3 -c "import sys, json; print(json.load(sys.stdin)['data']['servers'][0]['name'])" || echo "upload")
-          if [ "$SERVER" = "upload" ]; then
+          SERVER=$(curl -s "${PROTO}://${GF_SUB}.${GF_DOM}/servers" | python3 -c "import sys, json; d=json.load(sys.stdin)['data']; print(d['servers'][0]['name'] if 'servers' in d else d.get('server', 'upload'))" 2>/dev/null || echo "upload")
+          if [ "$SERVER" = "upload" ] || [ -z "$SERVER" ]; then
             UPLOAD_URL="${PROTO}://upload.${GF_DOM}/uploadfile"
           else
             UPLOAD_URL="${PROTO}://${SERVER}.${GF_DOM}/contents/uploadfile"
           fi
-          RES=$(curl -s -F "file=@$IPA_FILE" "$UPLOAD_URL")
+          echo "Dang upload len: $UPLOAD_URL"
+          RES=$(curl --retry 3 --retry-delay 5 -F "file=@$IPA_FILE" "$UPLOAD_URL")
           echo "$RES"
-          LINK=$(echo "$RES" | python3 -c "import sys, json; print(json.load(sys.stdin)['data']['downloadPage'])")
+          LINK=$(echo "$RES" | python3 -c "import sys, json; print(json.load(sys.stdin)['data']['downloadPage'])" 2>/dev/null || true)
           echo "=========================================="
-          echo "LINK TAI MONSTER HUNTER RISE IPA CUA BAN LA:"
+          echo "LINK TAI EA SPORTS FC 27 IPA LA:"
           echo "$LINK"
           echo "=========================================="

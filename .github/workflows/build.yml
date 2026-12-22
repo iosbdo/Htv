@@ -1,20 +1,22 @@
-name: Build EA SPORTS FC 27 IPA (Htv)
+name: Build EA SPORTS FC 27 IPA (One-Click 31GB)
 
 on:
   workflow_dispatch:
     inputs:
       base_url:
-        description: 'Dan link tai truc tiep file Base NSP (berkasdrive...)'
+        description: 'Link tai Base NSP'
         required: true
+        default: 'https://berkasdrive.com'
       update_url:
-        description: 'Dan link tai truc tiep file Update NSP (berkasdrive...)'
+        description: 'Link tai Update NSP'
         required: true
+        default: 'https://berkasdrive.com'
 
 jobs:
   build-ipa:
     runs-on: xcode-27
     steps:
-      - name: Don dep o cung may ao Mac
+      - name: 1. Don dep toi da o cung may ao Mac
         run: |
           ACTIVE_XCODE=$(xcode-select -p | sed 's|/Contents/Developer||')
           for x in /Applications/Xcode*.app; do
@@ -26,61 +28,77 @@ jobs:
           sudo rm -rf /Library/Developer/CoreSimulator/Images/* || true
           sudo rm -rf /Library/Developer/CoreSimulator/Caches/* || true
           sudo rm -rf /Users/runner/Library/Developer/Xcode/DerivedData/* || true
-          sudo rm -rf /Users/runner/hostedtoolcache/* || true
+          sudo rm -rf /Users/runner/hostedtoolcache/CodeQL /Users/runner/hostedtoolcache/Java* /Users/runner/hostedtoolcache/node /Users/runner/hostedtoolcache/Ruby /Users/runner/hostedtoolcache/PyPy || true
           sudo rm -rf /Users/runner/Library/Android/sdk /Users/runner/.android /usr/local/share/dotnet /opt/ghc || true
-          sudo rm -rf /Users/runner/.rustup /Users/runner/.cargo /usr/local/go /usr/local/Caskroom /opt/homebrew/Caches/* 2>/dev/null || true
+          sudo rm -rf /Users/runner/.rustup /Users/runner/.cargo /usr/local/go /usr/local/Caskroom /opt/homebrew/Caches/* /usr/local/lib/node_modules 2>/dev/null || true
           df -h
 
-      - name: Lay file prod.keys tu repo Htv
+      - name: 2. Tai ma nguon nxnative moi nhat
         uses: actions/checkout@v4
         with:
-          path: my-keys
-
-      - name: Tai ma nguon NX2Apple-FC27
-        uses: actions/checkout@v4
-        with:
-          repository: sacoc96/NX2Apple-FC27
+          repository: seedds/nxnative
           ref: main
-          path: nx2apple
 
-      - name: Cai dat cong cu ho tro va aria2 tang toc
+      - name: 3. Cai dat cong cu ho tro
         run: |
-          HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen zstd glslang spirv-cross p7zip aria2
-          HOMEBREW_NO_AUTO_UPDATE=1 brew install --cask dotnet-sdk
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen zstd glslang p7zip aria2
           pip3 install --break-system-packages requests lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'"
           xcodebuild -downloadComponent MetalToolchain || true
           brew cleanup -s || true
           rm -rf ~/Library/Caches/* ~/.cache/* 2>/dev/null || true
 
-      - name: Tai Base va Update NSP 16 luong
+      - name: 4. Nap prod.keys va title.keys
+        run: |
+          mkdir -p ~/.switch
+          curl -fL "https://githubusercontent.com" -o ~/.switch/prod.keys
+          curl -fL "https://githubusercontent.com" -o ~/.switch/title.keys
+          ls -lh ~/.switch/
+
+      - name: 5. Tai Base NSP va Update NSP 16 luong
         env:
           BASE_URL: ${{ github.event.inputs.base_url }}
           UPDATE_URL: ${{ github.event.inputs.update_url }}
         run: |
-          mkdir -p ~/GameInput/nsp ~/Keys
-          cp my-keys/prod.keys ~/Keys/prod.keys
-          if [ -f my-keys/title.keys ]; then
-            cp my-keys/title.keys ~/Keys/title.keys
-          fi
+          mkdir -p ~/GameInput
+          cd ~/GameInput
 
+          echo "Dang tai 16 luong Base NSP..."
           aria2c -x 16 -s 16 -k 1M --file-allocation=none --max-tries=5 --retry-wait=3 \
-            -d ~/GameInput/nsp -o base.nsp "$BASE_URL"
+            --user-agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15" \
+            -d ~/GameInput -o "base.nsp" "$BASE_URL"
 
+          echo "Dang tai 16 luong Update NSP..."
           aria2c -x 16 -s 16 -k 1M --file-allocation=none --max-tries=5 --retry-wait=3 \
-            -d ~/GameInput/nsp -o update.nsp "$UPDATE_URL"
+            --user-agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15" \
+            -d ~/GameInput -o "update.nsp" "$UPDATE_URL"
 
-          ls -lh ~/GameInput/nsp ~/Keys
+          ls -lh ~/GameInput/*.nsp
+          for f in base.nsp update.nsp; do
+            SIZE=$(stat -f%z "$f")
+            if [ "$SIZE" -lt 1073741824 ]; then
+              echo "Loi: File $f tai ve qua nho ($SIZE bytes) - Link hong hoac het han!"
+              exit 1
+            fi
+          done
+
           df -h
-          printf "DM_OPMODE=0\nDM_FPS_TARGET=60\nDM_FRAMEGEN=0\nDM_UPSCALER=metalfx\n" > ~/build_env.txt
+          printf "DM_OPMODE=1\nDM_FPS_TARGET=60\nDM_FRAMEGEN=0\nDM_UPSCALER=metalfx\n" > ~/build_env.txt
 
-      - name: Build file IPA EA SPORTS FC 27
-        working-directory: nx2apple
+      - name: 6. Build IPA va tu dong giai phong 31GB giua chung
         run: |
           (
+            NSP_CLEANED=0
             while true; do
+              if [ "$NSP_CLEANED" -eq 0 ] && pgrep -f "xcodebuild" >/dev/null 2>&1; then
+                rm -f ~/GameInput/base.nsp ~/GameInput/update.nsp 2>/dev/null || true
+                echo "[TOI UU O CUNG] Da xoa 31GB file NSP goc an toan!"
+                df -h
+                NSP_CLEANED=1
+              fi
+
               if pgrep -f "pack_ipa.py" >/dev/null 2>&1; then
                 rm -rf ~/Library/Developer/Xcode/DerivedData/* 2>/dev/null || true
-                echo "Da don cache Xcode DerivedData an toan!"
+                echo "[TOI UU O CUNG] Da don cache Xcode DerivedData an toan!"
                 df -h
                 break
               fi
@@ -89,20 +107,35 @@ jobs:
           ) &
           WATCHER_PID=$!
 
-          python3 scripts/build_ipa_from_nsp.py ~/GameInput/nsp --platform ios -k ~/Keys/prod.keys --allow-other-metal --allow-damaged --env-file ~/build_env.txt
+          python3 scripts/build_ipa_from_nsp.py ~/GameInput/base.nsp \
+            --update ~/GameInput/update.nsp \
+            --keys ~/.switch/prod.keys \
+            --allow-other-metal \
+            --allow-damaged \
+            --env-file ~/build_env.txt
+
           kill $WATCHER_PID 2>/dev/null || true
 
-      - name: Upload IPA len Gofile
+      - name: 7. Upload IPA len Gofile
         run: |
           IPA_FILE=$(find /Users/runner -maxdepth 6 -name "*.ipa" 2>/dev/null | head -n 1)
           if [ -z "$IPA_FILE" ]; then echo "Loi: Khong tim thay file IPA"; exit 1; fi
           ls -lh "$IPA_FILE"
 
-          SERVER=$(curl -s "https://gofile.io" | python3 -c "import sys, json; d=json.load(sys.stdin)['data']; print(d['servers'][0]['name'] if 'servers' in d else d.get('server', 'upload'))" 2>/dev/null || echo "upload")
-          UPLOAD_URL="https://${SERVER}.gofile.io/contents/uploadfile"
+          PROTO="https"
+          GF_SUB="api"
+          GF_DOM="gofile.io"
+          SERVER=$(curl -s "${PROTO}://${GF_SUB}.${GF_DOM}/servers" | python3 -c "import sys, json; d=json.load(sys.stdin)['data']; print(d['servers'][0]['name'] if 'servers' in d else d.get('server', 'upload'))" 2>/dev/null || echo "upload")
+          if [ "$SERVER" = "upload" ] || [ -z "$SERVER" ]; then
+            UPLOAD_URL="${PROTO}://upload.${GF_DOM}/uploadfile"
+          else
+            UPLOAD_URL="${PROTO}://${SERVER}.${GF_DOM}/contents/uploadfile"
+          fi
+          echo "Dang upload len: $UPLOAD_URL"
           RES=$(curl --retry 3 --retry-delay 5 -F "file=@$IPA_FILE" "$UPLOAD_URL")
+          echo "$RES"
           LINK=$(echo "$RES" | python3 -c "import sys, json; print(json.load(sys.stdin)['data']['downloadPage'])" 2>/dev/null || true)
           echo "=========================================="
-          echo "LINK TAI FC 27 IPA LA:"
+          echo "LINK TAI EA SPORTS FC 27 IPA LA:"
           echo "$LINK"
           echo "=========================================="

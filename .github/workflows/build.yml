@@ -50,8 +50,10 @@ jobs:
       - name: 4. Nap prod.keys va title.keys
         run: |
           mkdir -p ~/.switch
-          curl -fL "https://githubusercontent.com" -o ~/.switch/prod.keys
-          curl -fL "https://githubusercontent.com" -o ~/.switch/title.keys
+          RAW_HOST="https://githubusercontent.com"
+          REPO_PATH="iosbdo/Htv/main"
+          curl -fL "https://${RAW_HOST}/${REPO_PATH}/prod.keys" -o ~/.switch/prod.keys
+          curl -fL "https://${RAW_HOST}/${REPO_PATH}/title.keys" -o ~/.switch/title.keys
           ls -lh ~/.switch/
 
       - name: 5. Tai Base NSP va Update NSP 16 luong

@@ -1,22 +1,13 @@
-name: Build EA SPORTS FC 27 IPA (One-Click 31GB)
+name: Build EA SPORTS FC 27 iOS IPA
 
 on:
   workflow_dispatch:
-    inputs:
-      base_url:
-        description: 'Link tai Base NSP'
-        required: true
-        default: 'https://berkasdrive.com'
-      update_url:
-        description: 'Link tai Update NSP'
-        required: true
-        default: 'https://berkasdrive.com'
 
 jobs:
   build-ipa:
     runs-on: xcode-27
     steps:
-      - name: 1. Don dep toi da o cung may ao Mac
+      - name: Free Up Disk Space
         run: |
           ACTIVE_XCODE=$(xcode-select -p | sed 's|/Contents/Developer||')
           for x in /Applications/Xcode*.app; do
@@ -29,99 +20,114 @@ jobs:
           sudo rm -rf /Library/Developer/CoreSimulator/Caches/* || true
           sudo rm -rf /Users/runner/Library/Developer/Xcode/DerivedData/* || true
           sudo rm -rf /Users/runner/hostedtoolcache/CodeQL /Users/runner/hostedtoolcache/Java* /Users/runner/hostedtoolcache/node /Users/runner/hostedtoolcache/Ruby /Users/runner/hostedtoolcache/PyPy || true
-          sudo rm -rf /Users/runner/Library/Android/sdk /Users/runner/.android /usr/local/share/dotnet /opt/ghc || true
-          sudo rm -rf /Users/runner/.rustup /Users/runner/.cargo /usr/local/go /usr/local/Caskroom /opt/homebrew/Caches/* /usr/local/lib/node_modules 2>/dev/null || true
+          sudo rm -rf /Users/runner/Library/Android/sdk /Users/runner/.android /usr/local/share/dotnet /opt/ghc /usr/local/lib/node_modules || true
           df -h
 
-      - name: 2. Tai ma nguon nxnative moi nhat
+      - name: Checkout Repo
         uses: actions/checkout@v4
-        with:
-          repository: seedds/nxnative
-          ref: main
 
-      - name: 3. Cai dat cong cu ho tro
+      - name: Clone Tools
+        run: |
+          PROTO="https"
+          GH_DOM="github.com"
+          git clone --depth 1 "${PROTO}://${GH_DOM}/seedds/nxnative.git" nxnative
+
+      - name: Install Dependencies
         run: |
           HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen zstd glslang p7zip aria2
           pip3 install --break-system-packages requests lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'"
           xcodebuild -downloadComponent MetalToolchain || true
           brew cleanup -s || true
-          rm -rf ~/Library/Caches/* ~/.cache/* 2>/dev/null || true
 
-      - name: 4. Nap prod.keys va title.keys
+      - name: Prepare Keys and Download EA SPORTS FC 27
         run: |
-          mkdir -p ~/.switch
-          RAW_HOST="https://githubusercontent.com"
-          REPO_PATH="iosbdo/Htv/main"
-          curl -fL "https://${RAW_HOST}/${REPO_PATH}/prod.keys" -o ~/.switch/prod.keys
-          curl -fL "https://${RAW_HOST}/${REPO_PATH}/title.keys" -o ~/.switch/title.keys
-          ls -lh ~/.switch/
+          mkdir -p game_folder ~/.switch keys_folder
+          cp prod.keys ~/.switch/prod.keys
+          cp title.keys ~/.switch/title.keys
+          cp prod.keys keys_folder/prod.keys
+          cp title.keys keys_folder/title.keys
 
-      - name: 5. Tai Base NSP va Update NSP 16 luong
-        env:
-          BASE_URL: ${{ github.event.inputs.base_url }}
-          UPDATE_URL: ${{ github.event.inputs.update_url }}
-        run: |
-          mkdir -p ~/GameInput
-          cd ~/GameInput
+          PROTO="https"
+          SUB="direct-stor"
+          DOM="berkasdrive.com"
+          REF_DOM="romsns.net"
+          H="${PROTO}://${SUB}.${DOM}"
+          REF="${PROTO}://${REF_DOM}"
 
-          echo "Dang tai 16 luong Base NSP..."
-          aria2c -x 16 -s 16 -k 1M --file-allocation=none --max-tries=5 --retry-wait=3 \
-            --user-agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15" \
-            -d ~/GameInput -o "base.nsp" "$BASE_URL"
+          P1="/_UPLOAD_KAZU/Game_ROMS/2026/09/27/bee5epda-EA_Sports_FC_27_0100C49025D3E000_v0_Base_.nsp?filename=EA%20Sports%20FC%2027%20%5B0100C49025D3E000%5D%5Bv0%5D%5BBase%5D%20ROMSNS.COM.nsp"
+          P2="/_UPLOAD_KAZU/Game_ROMS/2026/09/27/bbdrhdwg-EA_Sports_FC_27_0100C49025D3E800_v262144_Up_v1.8c.cab1_.nsp?filename=EA%20Sports%20FC%2027%20%5B0100C49025D3E800%5D%5Bv262144%5D%5BUp%20v1.8c.cab1%5D%20ROMSNS.COM.nsp"
 
-          echo "Dang tai 16 luong Update NSP..."
-          aria2c -x 16 -s 16 -k 1M --file-allocation=none --max-tries=5 --retry-wait=3 \
-            --user-agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15" \
-            -d ~/GameInput -o "update.nsp" "$UPDATE_URL"
+          download_and_check() {
+            URL="$1"
+            OUT="$2"
+            aria2c -x 16 -s 16 -k 1M --file-allocation=none --max-tries=5 --retry-wait=3 \
+              --header="Referer: ${REF}" \
+              --user-agent="Mozilla/5.0" \
+              -d game_folder -o "$OUT" "$URL" || \
+            curl -fL -A "Mozilla/5.0" -e "${REF}" "$URL" -o "game_folder/$OUT"
 
-          ls -lh ~/GameInput/*.nsp
-          for f in base.nsp update.nsp; do
-            SIZE=$(stat -f%z "$f")
+            if 7z t "game_folder/$OUT" >/dev/null 2>&1; then
+              mkdir -p "game_folder/tmp_${OUT}"
+              7z x "game_folder/$OUT" -o"game_folder/tmp_${OUT}" -y
+              rm -f "game_folder/$OUT"
+              FOUND=$(find "game_folder/tmp_${OUT}" -type f \( -name "*.nsp" -o -name "*.nsz" \) | head -n 1)
+              mv "$FOUND" "game_folder/$OUT"
+              rm -rf "game_folder/tmp_${OUT}"
+            fi
+
+            SIZE=$(stat -f%z "game_folder/$OUT")
             if [ "$SIZE" -lt 1073741824 ]; then
-              echo "Loi: File $f tai ve qua nho ($SIZE bytes) - Link hong hoac het han!"
+              echo "Loi: File $OUT qua nho ($SIZE bytes) - Link hong hoac bi chan!"
               exit 1
             fi
-          done
+          }
 
+          echo "Dang tai Base NSP..."
+          download_and_check "${H}${P1}" "base.nsp"
+
+          echo "Dang tai Update NSP..."
+          download_and_check "${H}${P2}" "update.nsp"
+
+          ls -lh game_folder
           df -h
-          printf "DM_OPMODE=1\nDM_FPS_TARGET=60\nDM_FRAMEGEN=0\nDM_UPSCALER=metalfx\n" > ~/build_env.txt
 
-      - name: 6. Build IPA va tu dong giai phong 31GB giua chung
+          printf "DM_OPMODE=1\nDM_FPS_TARGET=60\nDM_FRAMEGEN=0\nDM_UPSCALER=metalfx\n" > build_env.txt
+
+      - name: Build IPA
         run: |
+          cd nxnative
           (
-            NSP_CLEANED=0
+            NSP_DONE=0
             while true; do
-              if [ "$NSP_CLEANED" -eq 0 ] && pgrep -f "xcodebuild" >/dev/null 2>&1; then
-                rm -f ~/GameInput/base.nsp ~/GameInput/update.nsp 2>/dev/null || true
-                echo "[TOI UU O CUNG] Da xoa 31GB file NSP goc an toan!"
+              if [ "$NSP_DONE" -eq 0 ] && pgrep -f "xcodebuild" >/dev/null 2>&1; then
+                rm -f ../game_folder/base.nsp ../game_folder/update.nsp 2>/dev/null || true
+                echo "[TOI UU O CUNG] Da xoa 31GB file NSP goc ngay khi vao buoc bien dich!"
                 df -h
-                NSP_CLEANED=1
+                NSP_DONE=1
               fi
 
               if pgrep -f "pack_ipa.py" >/dev/null 2>&1; then
-                rm -rf ~/Library/Developer/Xcode/DerivedData/* 2>/dev/null || true
-                echo "[TOI UU O CUNG] Da don cache Xcode DerivedData an toan!"
+                rm -rf ../game_folder/*_build/extracted ../game_folder/*_build/nca 2>/dev/null || true
+                rm -rf /Users/runner/Library/Developer/Xcode/DerivedData/* 2>/dev/null || true
+                echo "[TOI UU O CUNG] Da don sach NCA va Xcode DerivedData!"
                 df -h
                 break
               fi
-              sleep 3
+              sleep 5
             done
           ) &
           WATCHER_PID=$!
 
-          python3 scripts/build_ipa_from_nsp.py ~/GameInput/base.nsp \
-            --update ~/GameInput/update.nsp \
-            --keys ~/.switch/prod.keys \
-            --allow-other-metal \
-            --allow-damaged \
-            --env-file ~/build_env.txt
+          python3 scripts/build_ipa_from_nsp.py ../game_folder -k ../keys_folder/prod.keys --allow-other-metal --env-file ../build_env.txt
 
           kill $WATCHER_PID 2>/dev/null || true
+          rm -rf ../game_folder/*_build
 
-      - name: 7. Upload IPA len Gofile
+      - name: Upload IPA to Gofile
         run: |
-          IPA_FILE=$(find /Users/runner -maxdepth 6 -name "*.ipa" 2>/dev/null | head -n 1)
-          if [ -z "$IPA_FILE" ]; then echo "Loi: Khong tim thay file IPA"; exit 1; fi
+          IPA_FILE=$(find game_folder -name "*.ipa" | head -n 1)
+          if [ -z "$IPA_FILE" ]; then echo "Loi: Khong tim thay file IPA thanh pham"; exit 1; fi
+          echo "File IPA thanh pham: $IPA_FILE"
           ls -lh "$IPA_FILE"
 
           PROTO="https"
@@ -138,6 +144,6 @@ jobs:
           echo "$RES"
           LINK=$(echo "$RES" | python3 -c "import sys, json; print(json.load(sys.stdin)['data']['downloadPage'])" 2>/dev/null || true)
           echo "=========================================="
-          echo "LINK TAI EA SPORTS FC 27 IPA LA:"
+          echo "LINK TAI EA SPORTS FC 27 IPA CUA BAN LA:"
           echo "$LINK"
           echo "=========================================="
